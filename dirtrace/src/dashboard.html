@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dirtrace live</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-1: #ffffff; --bg: #f7f7f5; --line: #e5e5e2; --grid: #efefec;
+  --text-primary: #191919; --text-secondary: #666666;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --create: #008a17; --modify: #f2a600; --delete: #ec4647; --rename: #257de0; --read: #666666; --mark: #6a4ce2;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-1: #191919; --bg: #111111; --line: #2c2c2c; --grid: #232323;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+    --create: #0aac23; --modify: #d28e05; --delete: #eb6263; --rename: #338ced; --read: #9c9c9c; --mark: #9887ef;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text-primary); }
+header { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--surface-1); }
+h1 { font-size: 16px; margin: 0; }
+.muted { color: var(--text-secondary); }
+a { color: var(--series-1); }
+select { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; }
+main { padding: 16px 20px; display: grid; gap: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.tile { background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .l { color: var(--text-secondary); font-size: 12px; }
+.card { background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.card h2 { font-size: 13px; margin: 0 0 8px; }
+.card h2 span { font-weight: normal; color: var(--text-secondary); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0 6px; color: var(--text-secondary); font-size: 12px; }
+.legend i { display: inline-block; width: 12px; height: 2px; vertical-align: 3px; margin-right: 5px; }
+.legend i.dot { width: 8px; height: 8px; border-radius: 50%; vertical-align: 0; }
+svg text { fill: var(--text-secondary); font: 11px system-ui, sans-serif; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+td.n, th.n { text-align: right; }
+td.p { max-width: 380px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.scroll { max-height: 340px; overflow: auto; }
+#tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); display: none; z-index: 5; }
+.feed div { padding: 2px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed .t { color: var(--text-secondary); font-variant-numeric: tabular-nums; margin-right: 8px; }
+.k { display: inline-block; min-width: 56px; color: var(--text-secondary); }
+.empty { color: var(--text-secondary); padding: 20px 0; text-align: center; }
+</style>
+</head>
+<body class="viz-root">
+<header>
+  <h1>dirtrace live</h1>
+  <span class="muted" id="root"></span>
+  <label class="muted">Show <select id="since">
+    <option value="">whole recording</option><option value="4h">last 4 hours</option>
+    <option value="1h">last hour</option><option value="15m">last 15 minutes</option>
+  </select></label>
+  <a href="/replay" target="_blank">Open replay</a>
+  <span class="muted" id="status"></span>
+</header>
+<main>
+  <div class="tiles" id="tiles"></div>
+  <div class="card">
+    <h2>Context sent per model request <span>tokens, one line per agent session</span></h2>
+    <div class="legend" id="ctxLegend"></div>
+    <svg id="ctx" width="100%" height="220"></svg>
+  </div>
+  <div class="card">
+    <h2>File activity <span>one row per repository folder; dots are changes, rings are agent reads</span></h2>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--create)"></i>create</span>
+      <span><i class="dot" style="background:var(--modify)"></i>modify</span>
+      <span><i class="dot" style="background:var(--delete)"></i>delete</span>
+      <span><i class="dot" style="background:var(--rename)"></i>rename</span>
+      <span><i class="dot" style="border:1.5px solid var(--read)"></i>agent read or tool call</span>
+    </div>
+    <svg id="act" width="100%" height="120"></svg>
+  </div>
+  <div class="grid2">
+    <div class="card"><h2>Files <span>by tokens spent reading them, then changes</span></h2><div class="scroll"><table id="files"></table></div></div>
+    <div class="card"><h2>Tools <span>calls and estimated tokens their results added</span></h2><div class="scroll"><table id="tools"></table></div></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h2>Agent sessions</h2><div class="scroll"><table id="sessions"></table></div></div>
+    <div class="card"><h2>Latest events</h2><div class="scroll feed" id="feed"></div></div>
+  </div>
+</main>
+<div id="tip"></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const tok = n => n == null ? "–" : n < 10000 ? n.toLocaleString() : n < 1e6 ? (n / 1000).toFixed(1) + "k" : (n / 1e6).toFixed(2) + "M";
+const fmt = ms => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s % 60).padStart(2, "0"); };
+const clock = at => new Date(at).toLocaleTimeString();
+
+let events = [], lastSeq = -1, start = null, summary = null;
+// Session colors follow the session (first-seen order), never its rank.
+const sessColor = new Map();
+const colorOf = s => { if (!sessColor.has(s)) sessColor.set(s, sessColor.size); const i = sessColor.get(s); return i < 8 ? `var(--series-${i + 1})` : "var(--text-secondary)"; };
+
+async function refresh() {
+  try {
+    const since = $("since").value;
+    const [sum, ev] = await Promise.all([
+      fetch("/api/summary?top=40" + (since ? "&since=" + since : "")).then(r => r.json()),
+      fetch("/api/events?after=" + lastSeq).then(r => r.json()),
+    ]);
+    summary = sum;
+    if (ev.start != null) start = ev.start;
+    for (const e of ev.events) events.push(e);
+    if (ev.events.length) lastSeq = ev.events[ev.events.length - 1].seq;
+    $("status").textContent = "updated " + new Date().toLocaleTimeString();
+    render();
+  } catch (e) { $("status").textContent = "not reachable: " + e.message; }
+}
+
+function windowed() {
+  const since = $("since").value;
+  if (!since) return events;
+  const n = parseFloat(since), ms = since.endsWith("h") ? n * 3600e3 : n * 60e3, from = Date.now() - ms;
+  return events.filter(e => e.at >= from);
+}
+
+function render() {
+  const s = summary; if (!s || s.error) return;
+  $("root").textContent = s.root || "";
+  const t = s.tokens, fc = s.file_changes;
+  const toolCalls = s.tools.reduce((a, x) => a + x.calls, 0);
+  const cacheShare = t.context_total ? Math.round(100 * t.cache_read / t.context_total) : 0;
+  const tiles = [
+    [s.requests.toLocaleString(), "model requests"],
+    [tok(t.context_total), "context tokens sent"],
+    [cacheShare + "%", "of that read from cache"],
+    [tok(t.output + t.reasoning), "output tokens"],
+    [toolCalls.toLocaleString(), "tool calls"],
+    [(fc.created + fc.modified + fc.deleted + fc.renamed).toLocaleString(), `file changes (+${fc.lines_added} −${fc.lines_removed} lines)`],
+  ];
+  $("tiles").innerHTML = tiles.map(([v, l]) => `<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+  const ev = windowed();
+  drawContext(ev); drawActivity(ev); tables(s); feed(ev);
+}
+
+// ---------- context chart ----------
+let ctxPts = [];
+function xScale(ev, w, left, right) {
+  const t0 = ev.length ? ev[0].at : 0, t1 = ev.length ? Math.max(ev[ev.length - 1].at, t0 + 1) : 1;
+  let lo = Infinity, hi = -Infinity; for (const e of ev) { lo = Math.min(lo, e.at); hi = Math.max(hi, e.at); }
+  if (!isFinite(lo)) { lo = t0; hi = t1; } if (hi <= lo) hi = lo + 1;
+  return { x: at => left + (at - lo) / (hi - lo) * (w - left - right), lo, hi };
+}
+function drawContext(ev) {
+  const svg = $("ctx"), W = svg.clientWidth || 800, H = 220, L = 56, R = 12, T = 8, B = 22;
+  const reqs = ev.filter(e => e.kind === "request");
+  if (!reqs.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No model requests yet. Start Claude Code or opencode in a folder under this one.</text>`; $("ctxLegend").innerHTML = ""; ctxPts = []; return; }
+  const xs = xScale(ev, W, L, R);
+  const max = Math.max(...reqs.map(e => e.tokens.context_total), 1);
+  const nice = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / nice) * nice;
+  const y = v => T + (1 - v / top) * (H - T - B);
+  let s = "";
+  for (let i = 0; i <= 4; i++) { const v = top * i / 4, yy = y(v);
+    s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/><text x="${L - 6}" y="${yy + 4}" text-anchor="end">${tok(v)}</text>`; }
+  for (const e of ev) if (e.kind === "mark") { const xx = xs.x(e.at);
+    s += `<line x1="${xx}" x2="${xx}" y1="${T}" y2="${H - B}" stroke="var(--mark)" stroke-dasharray="3 3"/><text x="${xx + 3}" y="${T + 10}" style="fill:var(--mark)">${esc((e.note || "").slice(0, 24))}</text>`; }
+  const bySess = new Map();
+  for (const e of reqs) { const k = e.session || "?"; if (!bySess.has(k)) bySess.set(k, []); bySess.get(k).push(e); }
+  ctxPts = [];
+  for (const [k, list] of bySess) {
+    const c = colorOf(k);
+    const d = list.map((e, i) => (i ? "L" : "M") + xs.x(e.at).toFixed(1) + "," + y(e.tokens.context_total).toFixed(1)).join("");
+    s += `<path d="${d}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>`;
+    for (const e of list) ctxPts.push({ x: xs.x(e.at), y: y(e.tokens.context_total), e, c });
+  }
+  s += `<text x="${L}" y="${H - 6}">${clock(xs.lo)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${clock(xs.hi)}</text>`;
+  s += `<line id="cross" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--text-secondary)" visibility="hidden"/><circle id="crossDot" r="4" fill="var(--surface-1)" stroke-width="2" visibility="hidden"/>`;
+  svg.innerHTML = s;
+  $("ctxLegend").innerHTML = bySess.size < 2 ? "" : [...bySess.keys()].map(k => {
+    const first = bySess.get(k)[0];
+    return `<span><i style="background:${colorOf(k)}"></i>${esc(first.agent)} ${esc(k.slice(0, 12))}</span>`; }).join("");
+}
+$("ctx").addEventListener("mousemove", ev => {
+  if (!ctxPts.length) return;
+  const r = $("ctx").getBoundingClientRect(), x = ev.clientX - r.left;
+  let best = ctxPts[0]; for (const p of ctxPts) if (Math.abs(p.x - x) < Math.abs(best.x - x)) best = p;
+  const cross = $("cross"), dot = $("crossDot");
+  cross.setAttribute("x1", best.x); cross.setAttribute("x2", best.x); cross.setAttribute("visibility", "visible");
+  dot.setAttribute("cx", best.x); dot.setAttribute("cy", best.y); dot.setAttribute("stroke", best.c); dot.setAttribute("visibility", "visible");
+  const e = best.e, t = e.tokens;
+  showTip(ev, `<b>${esc(e.agent)}</b> ${esc(e.model || "")} · ${clock(e.at)}<br>Context ${tok(t.context_total)}: uncached ${tok(t.input || 0)}, cache read ${tok(t.cache_read || 0)}, cache write ${tok(t.cache_write || 0)}<br>Output ${tok((t.output || 0) + (t.reasoning || 0))}${e.note ? "<br>" + esc(e.note) : ""}`);
+});
+$("ctx").addEventListener("mouseleave", () => { hideTip(); const c = $("cross"); if (c) { c.setAttribute("visibility", "hidden"); $("crossDot").setAttribute("visibility", "hidden"); } });
+
+// ---------- activity strip ----------
+let actPts = [];
+const repoOf = p => p ? (p.includes("/") ? p.split("/")[0] : ".") : null;
+function drawActivity(ev) {
+  const svg = $("act"), W = svg.clientWidth || 800, L = 140, R = 12, ROW = 22, T = 6;
+  const files = ev.filter(e => e.path && ["create", "modify", "delete", "rename", "tool"].includes(e.kind));
+  const repos = [...new Set(files.map(e => repoOf(e.path)))].sort();
+  const H = Math.max(60, T + repos.length * ROW + 22);
+  svg.setAttribute("height", H);
+  if (!files.length) { svg.innerHTML = `<text x="${W / 2}" y="30" text-anchor="middle">No file changes or reads yet.</text>`; actPts = []; return; }
+  const xs = xScale(ev, W, L, R);
+  let s = ""; actPts = [];
+  repos.forEach((r, i) => { const yy = T + i * ROW + ROW / 2;
+    s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/><text x="${L - 8}" y="${yy + 4}" text-anchor="end">${esc(r.length > 20 ? "…" + r.slice(-19) : r)}</text>`; });
+  for (const e of files) {
+    const yy = T + repos.indexOf(repoOf(e.path)) * ROW + ROW / 2, xx = xs.x(e.at);
+    if (e.kind === "tool") {
+      const rr = Math.min(8, 4 + Math.log2(1 + (e.result_tokens || 0) / 200));
+      s += `<circle cx="${xx}" cy="${yy}" r="${rr}" fill="none" stroke="var(--read)" stroke-width="1.5"/>`;
+    } else {
+      const rr = Math.min(8, 4 + Math.log2(1 + (e.added || 0) + (e.removed || 0)) / 2);
+      s += `<circle cx="${xx}" cy="${yy}" r="${rr}" fill="var(--${e.kind})" stroke="var(--surface-1)" stroke-width="2"/>`;
+    }
+    actPts.push({ x: xx, y: yy, e });
+  }
+  s += `<text x="${L}" y="${H - 4}">${clock(xs.lo)}</text><text x="${W - R}" y="${H - 4}" text-anchor="end">${clock(xs.hi)}</text>`;
+  svg.innerHTML = s;
+}
+$("act").addEventListener("mousemove", ev => {
+  const r = $("act").getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+  let best = null, bd = 144;
+  for (const p of actPts) { const d = (p.x - x) ** 2 + (p.y - y) ** 2; if (d < bd) { bd = d; best = p; } }
+  if (!best) return hideTip();
+  const e = best.e;
+  showTip(ev, e.kind === "tool"
+    ? `<b>${esc(e.tool)}</b> ${esc(e.path)}<br>~${tok(e.result_tokens)} tokens into the context · ${clock(e.at)}`
+    : `<b>${e.kind}</b> ${esc(e.path)}<br>+${e.added ?? 0} −${e.removed ?? 0} lines · ${clock(e.at)} · #${e.seq}`);
+});
+$("act").addEventListener("mouseleave", hideTip);
+
+function showTip(ev, html) { const t = $("tip"); t.innerHTML = html; t.style.display = "block";
+  t.style.left = Math.min(ev.clientX + 14, innerWidth - t.offsetWidth - 8) + "px"; t.style.top = ev.clientY + 14 + "px"; }
+function hideTip() { $("tip").style.display = "none"; }
+
+// ---------- tables ----------
+function table(el, head, rows, empty) {
+  if (!rows.length) { el.innerHTML = `<tr><td class="empty">${empty}</td></tr>`; return; }
+  el.innerHTML = "<tr>" + head.map(([h, n]) => `<th class="${n ? "n" : ""}">${h}</th>`).join("") + "</tr>" +
+    rows.map(r => "<tr>" + r.map((c, i) => `<td class="${head[i][1] ? "n" : head[i][2] || ""}">${c}</td>`).join("") + "</tr>").join("");
+}
+function tables(s) {
+  table($("files"), [["File", 0, "p"], ["Reads", 1], ["Read tokens ~", 1], ["Agent edits", 1], ["Changes", 1], ["Lines", 1]],
+    s.files.map(f => [`<span title="${esc(f.path)}">${esc(f.path)}</span>`, f.reads, tok(f.read_tokens_est + f.other_tool_tokens_est), f.agent_edits, f.changes_recorded, `+${f.lines_added} −${f.lines_removed}`]),
+    "No file activity yet.");
+  table($("tools"), [["Tool"], ["Calls", 1], ["Result tokens ~", 1], ["Errors", 1], ["Time", 1]],
+    s.tools.map(t => [esc(t.tool), t.calls, tok(t.result_tokens_est), t.errors, fmt(t.total_ms)]), "No tool calls yet.");
+  table($("sessions"), [["Session"], ["Agent"], ["Model"], ["Requests", 1], ["Context sent", 1], ["Context now", 1], ["Output", 1]],
+    s.sessions.map(x => [`<i style="display:inline-block;width:10px;height:2px;background:${colorOf(x.session)};vertical-align:3px;margin-right:6px"></i>${esc(x.session.slice(0, 10))}`,
+      esc(x.agent), esc(Object.keys(x.models).join(", ")), x.requests, tok(x.tokens.context_total), tok(x.last_context), tok(x.tokens.output + x.tokens.reasoning)]),
+    "No agent sessions yet.");
+}
+function feed(ev) {
+  const last = ev.slice(-80).reverse();
+  $("feed").innerHTML = last.length ? last.map(e => {
+    let what = esc(e.path || "");
+    if (e.kind === "request") what = `${esc(e.agent)} ${esc(e.model || "")} · context ${tok(e.tokens.context_total)}, output ${tok((e.tokens.output || 0) + (e.tokens.reasoning || 0))}`;
+    else if (e.kind === "tool") what = `${esc(e.tool)} ${esc(e.path || e.note || "")} · ~${tok(e.result_tokens)} tok`;
+    else if (e.kind === "mark" || e.kind === "session_start") what = `“${esc(e.note)}”`;
+    else if (e.kind === "rename") what = `${esc(e.from)} → ${esc(e.path)}`;
+    if (e.added != null) what += ` <span class="muted">+${e.added} −${e.removed}</span>`;
+    return `<div><span class="t">${clock(e.at)}</span><span class="k">${e.kind}</span>${what}</div>`;
+  }).join("") : `<div class="empty">Nothing yet.</div>`;
+}
+
+$("since").onchange = refresh;
+window.onresize = render;
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

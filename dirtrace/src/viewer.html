@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dirtrace replay</title>
+<style>
+:root {
+  --bg: #fbfbfa; --panel: #ffffff; --fg: #1f2328; --muted: #6b7280; --line: #e5e7eb; --grid: #f1f2f4;
+  --create: #1a7f37; --modify: #b7791f; --delete: #cf222e; --rename: #0969da; --mark: #8250df; --init: #94a3b8; --tool: #0e7490;
+  --add-bg: #e6ffec; --del-bg: #ffebe9; --hunk: #0969da; --cursor: #111827; --sel: #fff3bf;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --panel: #161a20; --fg: #e6e8eb; --muted: #8b949e; --line: #2a3038; --grid: #1c2129;
+    --create: #3fb950; --modify: #d29922; --delete: #f85149; --rename: #58a6ff; --mark: #bc8cff; --init: #6e7681; --tool: #22d3ee;
+    --add-bg: #12261a; --del-bg: #2d1416; --hunk: #58a6ff; --cursor: #f0f6fc; --sel: #3b2f00;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg);
+  display: grid; grid-template-rows: auto auto auto 1fr; height: 100vh; }
+header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 18px; align-items: baseline; flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0; }
+header .meta { color: var(--muted); }
+.controls { display: flex; gap: 8px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+button, select { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+input[type=range] { flex: 1; min-width: 160px; }
+.readout { font-variant-numeric: tabular-nums; min-width: 260px; }
+.legend { display: flex; gap: 10px; color: var(--muted); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+#graphWrap { overflow: auto; max-height: 45vh; min-height: 80px; border-bottom: 1px solid var(--line); background: var(--panel); position: relative; }
+#graph { display: block; }
+#graph text { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--fg); }
+#graph .lbl.gone { fill: var(--muted); text-decoration: line-through; }
+#graph .row:hover rect.bgrow { fill: var(--grid); }
+#graph circle { cursor: pointer; }
+#graph circle.future { opacity: .25; }
+#graph .marktxt { fill: var(--mark); font-weight: 600; }
+.bottom { display: grid; grid-template-columns: minmax(220px, 28%) 1fr; min-height: 0; }
+.pane { overflow: auto; min-height: 0; }
+.pane h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0; padding: 8px 12px; position: sticky; top: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+#files { border-right: 1px solid var(--line); }
+#fileList > div { padding: 2px 12px; font: 12px ui-monospace, Menlo, monospace; cursor: pointer; white-space: nowrap; display: flex; justify-content: space-between; gap: 8px; }
+#fileList > div:hover { background: var(--grid); }
+#fileList > div.hot { background: var(--sel); }
+#fileList > div.sel { outline: 1px solid var(--rename); outline-offset: -1px; }
+#files span.sz { color: var(--muted); }
+#detail pre { margin: 0; padding: 8px 12px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
+#detail .add { background: var(--add-bg); display: block; }
+#detail .del { background: var(--del-bg); display: block; }
+#detail .hunk { color: var(--hunk); display: block; }
+#detail .info { padding: 10px 12px; color: var(--muted); }
+#tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); display: none; z-index: 10; white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>dirtrace replay</h1>
+  <span class="meta" id="meta"></span>
+  <span class="legend">
+    <span><i style="background:var(--create)"></i>create</span>
+    <span><i style="background:var(--modify)"></i>modify</span>
+    <span><i style="background:var(--delete)"></i>delete</span>
+    <span><i style="background:var(--rename)"></i>rename</span>
+    <span><i style="background:var(--mark)"></i>mark</span>
+    <span><i style="border:1.5px solid var(--tool);width:6px;height:6px"></i>agent read / tool call</span>
+  </span>
+</header>
+<div class="controls">
+  <button id="prev" title="Previous event (←)">◀</button>
+  <button id="play" title="Play / pause (space)">▶ Play</button>
+  <button id="next" title="Next event (→)">▶</button>
+  <select id="speed" title="Playback speed">
+    <option value="1">1×</option><option value="5">5×</option><option value="20" selected>20×</option><option value="100">100×</option><option value="0">no gaps</option>
+  </select>
+  <select id="axis" title="Horizontal axis">
+    <option value="compressed" selected>time, idle squeezed</option>
+    <option value="time">real time</option>
+    <option value="seq">event order</option>
+  </select>
+  <input type="range" id="scrub" min="0" value="0">
+  <span class="readout" id="readout"></span>
+</div>
+<div id="graphWrap"><svg id="graph"></svg></div>
+<div class="bottom">
+  <div class="pane" id="files"><h2 id="filesTitle">Files</h2><div id="fileList"></div></div>
+  <div class="pane" id="detail"><h2 id="detailTitle">Change</h2><div id="detailBody"></div></div>
+</div>
+<div id="tip"></div>
+<script>
+const DATA = /*__DATA__*/null;
+const E = DATA.events;
+const $ = id => document.getElementById(id);
+const FILE_KINDS = new Set(["init", "create", "modify", "delete", "rename"]);
+const fmt = ms => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  const t = String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0") + "." + String(ms % 1000).padStart(3, "0");
+  return h ? h + ":" + t : t; };
+const esc = s => s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+const color = k => `var(--${k === "init" ? "init" : k})`;
+
+// Rows: one per path, in order of first appearance.
+const rows = [], rowOf = new Map();
+for (const e of E) for (const p of [e.f, e.p]) if (p && (FILE_KINDS.has(e.k) || e.k === "tool") && !rowOf.has(p)) { rowOf.set(p, rows.length); rows.push(p); }
+const tok = n => n == null ? "?" : n < 10000 ? String(n) : n < 1e6 ? (n / 1000).toFixed(1) + "k" : (n / 1e6).toFixed(2) + "M";
+// One line for any event: path, tool call or model request.
+const describe = e => e.k === "rename" ? `${e.f} → ${e.p}` : e.k === "mark" ? `“${e.n}”` :
+  e.k === "tool" ? `${e.tl} ${e.p || e.n || ""}  ~${tok(e.rt)} tok` :
+  e.k === "request" ? `${e.ag} ${e.md || ""}  context ${tok(e.ctx)}, output ${tok(e.o)}` : (e.p || e.n || "");
+
+const nonInit = E.filter(e => FILE_KINDS.has(e.k) && e.k !== "init").length;
+const last = E.length ? E[E.length - 1].t : 0;
+$("meta").textContent = `${DATA.root} · ${E.length} events · ${nonInit} changes · ${rows.length} files · ${fmt(last)} long`;
+
+// State at each index, computed incrementally and cached at checkpoints.
+function stateAt(idx) {
+  const st = new Map();
+  for (let i = 0; i <= idx && i < E.length; i++) {
+    const e = E[i];
+    if (e.k === "init" || e.k === "create" || e.k === "modify") st.set(e.p, { h: e.h, s: e.s, i });
+    else if (e.k === "delete") st.delete(e.p);
+    else if (e.k === "rename") { st.delete(e.f); st.set(e.p, { h: e.h, s: e.s, i }); }
+  }
+  return st;
+}
+
+// Horizontal positions.
+const LABEL_W = 260, ROW_H = 18, TOP = 22, PAD = 12;
+let xs = [];
+function layout() {
+  const mode = $("axis").value, v = [];
+  for (let i = 0; i < E.length; i++) {
+    if (mode === "seq") v.push(i);
+    else if (mode === "time") v.push(E[i].t);
+    else v.push(i ? v[i - 1] + Math.max(0, Math.min(E[i].t - E[i - 1].t, 1500)) + 40 : 0);
+  }
+  const max = Math.max(1, v[v.length - 1] || 1);
+  const w = Math.max($("graphWrap").clientWidth - LABEL_W - PAD * 2, 300);
+  xs = v.map(x => LABEL_W + PAD + (x / max) * w);
+  return LABEL_W + PAD * 2 + w;
+}
+
+let cur = E.length - 1, selFile = null;
+const fromHash = parseInt(location.hash.slice(1), 10);
+if (!isNaN(fromHash)) cur = Math.max(0, Math.min(E.length - 1, fromHash));
+function draw() {
+  const W = layout(), H = TOP + rows.length * ROW_H + 8;
+  const svg = $("graph"); svg.setAttribute("width", W); svg.setAttribute("height", H);
+  const st = stateAt(cur);
+  let s = "";
+  rows.forEach((p, r) => {
+    const y = TOP + r * ROW_H;
+    const gone = !st.has(p);
+    s += `<g class="row" data-path="${esc(p)}"><rect class="bgrow" x="0" y="${y}" width="${W}" height="${ROW_H}" fill="transparent"/>` +
+      `<text class="lbl${gone ? " gone" : ""}" x="8" y="${y + 13}">${esc(p.length > 38 ? "…" + p.slice(-37) : p)}</text>` +
+      `<line x1="${LABEL_W}" x2="${W - PAD}" y1="${y + ROW_H / 2}" y2="${y + ROW_H / 2}" stroke="var(--grid)"/></g>`;
+  });
+  E.forEach((e, i) => {
+    if (e.k === "mark") {
+      s += `<line x1="${xs[i]}" x2="${xs[i]}" y1="12" y2="${H}" stroke="var(--mark)" stroke-dasharray="3 3"/>` +
+        `<text class="marktxt" x="${xs[i] + 3}" y="11">${esc((e.n || "").slice(0, 30))}</text>`;
+    } else if (e.k === "start" && i > 0) {
+      s += `<line x1="${xs[i]}" x2="${xs[i]}" y1="12" y2="${H}" stroke="var(--muted)" stroke-dasharray="1 4"/>`;
+    }
+  });
+  E.forEach((e, i) => {
+    if (e.k === "tool" && e.p) {
+      const y = TOP + rowOf.get(e.p) * ROW_H + ROW_H / 2, r = Math.min(7, 2.5 + Math.log2(1 + (e.rt || 0) / 50) / 1.5);
+      s += `<circle data-i="${i}" class="${i > cur ? "future" : ""}" cx="${xs[i]}" cy="${y}" r="${r}" fill="none" stroke="var(--tool)" stroke-width="${i === cur ? 2.5 : 1.5}"/>`;
+      return;
+    }
+    if (!FILE_KINDS.has(e.k)) return;
+    const y = TOP + rowOf.get(e.p) * ROW_H + ROW_H / 2;
+    const size = e.k === "init" ? 2.5 : Math.min(7, 3 + Math.log2(1 + (e.a || 0) + (e.r || 0)) / 2);
+    if (e.k === "rename") {
+      const y0 = TOP + rowOf.get(e.f) * ROW_H + ROW_H / 2;
+      s += `<line x1="${xs[i]}" x2="${xs[i]}" y1="${y0}" y2="${y}" stroke="var(--rename)" opacity=".6"/>`;
+    }
+    s += `<circle data-i="${i}" class="${i > cur ? "future" : ""}" cx="${xs[i]}" cy="${y}" r="${size}" fill="${color(e.k)}"` +
+      `${i === cur ? ' stroke="var(--cursor)" stroke-width="2"' : ""}/>`;
+  });
+  if (E.length) s += `<line x1="${xs[cur]}" x2="${xs[cur]}" y1="0" y2="${H}" stroke="var(--cursor)" stroke-width="1.5"/>`;
+  svg.innerHTML = s;
+  renderSide(st);
+}
+
+function renderSide(st) {
+  const e = E[cur];
+  if (!e) { $("readout").textContent = "empty recording"; return; }
+  $("scrub").value = cur;
+  const what = describe(e);
+  $("readout").textContent = `#${cur} / ${E.length - 1}  +${fmt(e.t)}  ${e.k} ${what}`;
+  // Files list
+  $("filesTitle").textContent = `Files at +${fmt(e.t)} (${st.size})`;
+  const paths = [...st.keys()].sort();
+  $("fileList").innerHTML = paths.map(p => {
+    const f = st.get(p), hot = cur - f.i < 3 && E[f.i].k !== "init" ? " hot" : "";
+    return `<div class="${hot}${p === selFile ? " sel" : ""}" data-path="${esc(p)}"><span>${esc(p)}</span><span class="sz">${f.s ?? "?"}</span></div>`;
+  }).join("");
+  // Detail: a selected file's content, or the current event's diff.
+  if (selFile) {
+    const f = st.get(selFile);
+    $("detailTitle").textContent = `${selFile} at +${fmt(e.t)}`;
+    if (!f) $("detailBody").innerHTML = `<div class="info">Does not exist at this point.</div>`;
+    else if (!(f.h in DATA.blobs)) $("detailBody").innerHTML = `<div class="info">Content not embedded (binary, too large, or exported with --no-content).</div>`;
+    else $("detailBody").innerHTML = `<pre>${esc(DATA.blobs[f.h])}</pre>`;
+    return;
+  }
+  $("detailTitle").textContent = `Change #${cur}`;
+  const d = DATA.diffs[cur];
+  if (d == null) {
+    const info = e.k === "mark" ? `Marker: ${esc(e.n || "")}` : e.k === "start" ? `Recording started: ${esc(e.n || "")}` :
+      e.k === "stop" ? "Recording stopped." :
+      e.k === "tool" ? `${esc(e.ag || "")} called <b>${esc(e.tl || "?")}</b> ${esc(e.p || "")}${e.n ? "<br>" + esc(e.n) : ""}<br>Result: about ${tok(e.rt)} tokens added to the context${e.ms != null ? `, took ${e.ms} ms` : ""}.` :
+      e.k === "request" ? `${esc(e.ag || "")} model request${e.md ? " to " + esc(e.md) : ""}${e.n ? " (" + esc(e.n) + ")" : ""}.<br>Context sent: ${tok(e.ctx)} tokens (uncached ${tok(e.in)}, cache read ${tok(e.cr)}, cache write ${tok(e.cw)}).<br>Output: ${tok(e.o)} tokens.` :
+      e.n ? esc(e.n) : "No diff stored for this event.";
+    $("detailBody").innerHTML = `<div class="info">${info}</div>`;
+  } else {
+    $("detailBody").innerHTML = "<pre>" + d.split("\n").map(l => {
+      const c = l.startsWith("+++") || l.startsWith("---") ? "" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : l.startsWith("@@") ? "hunk" : "";
+      return c ? `<span class="${c}">${esc(l) || " "}</span>` : esc(l) + "\n";
+    }).join("") + "</pre>";
+  }
+}
+
+function seek(i) { cur = Math.max(0, Math.min(E.length - 1, i)); history.replaceState(null, "", "#" + cur); draw(); }
+
+// Playback, honouring real gaps scaled by speed (each wait capped at 2 s).
+let timer = null;
+function stop() { clearTimeout(timer); timer = null; $("play").textContent = "▶ Play"; }
+function step() {
+  if (cur >= E.length - 1) return stop();
+  const sp = +$("speed").value, gap = E[cur + 1].t - E[cur].t;
+  const wait = sp === 0 ? 120 : Math.min(gap / sp, 2000);
+  timer = setTimeout(() => { seek(cur + 1); step(); }, wait);
+}
+$("play").onclick = () => { if (timer) return stop(); if (cur >= E.length - 1) seek(0); $("play").textContent = "❚❚ Pause"; step(); };
+$("prev").onclick = () => { stop(); seek(cur - 1); };
+$("next").onclick = () => { stop(); seek(cur + 1); };
+$("scrub").max = Math.max(0, E.length - 1);
+$("scrub").oninput = ev => { stop(); seek(+ev.target.value); };
+$("axis").onchange = draw;
+window.onresize = draw;
+document.addEventListener("keydown", ev => {
+  if (ev.target.tagName === "SELECT") return;
+  if (ev.key === "ArrowLeft") { stop(); seek(cur - 1); ev.preventDefault(); }
+  else if (ev.key === "ArrowRight") { stop(); seek(cur + 1); ev.preventDefault(); }
+  else if (ev.key === " ") { $("play").click(); ev.preventDefault(); }
+  else if (ev.key === "Escape") { selFile = null; draw(); }
+});
+$("graph").addEventListener("click", ev => {
+  const c = ev.target.closest("circle");
+  if (c) { stop(); selFile = null; seek(+c.dataset.i); return; }
+  // Click on empty space: jump to the nearest event by x.
+  const x = ev.offsetX; let best = 0;
+  xs.forEach((v, i) => { if (Math.abs(v - x) < Math.abs(xs[best] - x)) best = i; });
+  if (x > LABEL_W) { stop(); seek(best); }
+  else { const row = ev.target.closest(".row"); if (row) { selFile = row.dataset.path; draw(); } }
+});
+$("fileList").addEventListener("click", ev => {
+  const d = ev.target.closest("div[data-path]"); if (!d) return;
+  selFile = selFile === d.dataset.path ? null : d.dataset.path; draw();
+});
+const tip = $("tip");
+$("graph").addEventListener("mousemove", ev => {
+  const c = ev.target.closest("circle");
+  if (!c) { tip.style.display = "none"; return; }
+  const e = E[+c.dataset.i];
+  tip.innerHTML = `#${c.dataset.i} +${fmt(e.t)} <b>${e.k}</b> ${esc(describe(e))}` +
+    (e.a != null ? ` <span style="color:var(--create)">+${e.a}</span> <span style="color:var(--delete)">-${e.r}</span>` : "");
+  tip.style.display = "block"; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
+});
+$("graph").addEventListener("mouseleave", () => tip.style.display = "none");
+draw();
+</script>
+</body>
+</html>
